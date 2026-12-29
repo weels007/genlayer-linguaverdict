@@ -91,5 +91,5 @@ that the source is the genuine original document.
 - [ ] One real `submit_evaluation` cycle run; verdict JSON matches `get_evaluation`
 - [ ] Ideally all three README sample pairs run (ACCEPT / REJECT / REVISE)
 - [x] Integration test run on studionet 2026-12-29: passed (test deployment 0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C, ACCEPT 100 + REJECT 49 read back by evaluation_id); GLSim mocked run also passed
-- [ ] Evidence placeholders above replaced with real repo/address/tx links
+- [x] Evidence placeholders above replaced with real repo/address/tx links
 - [ ] Final Portal form shown to Bolt for submit approval
