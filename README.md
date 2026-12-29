@@ -236,56 +236,105 @@ reference; moving money on that record is outside this contract.
 
 ## Testing
 
-| Suite | What it covers | Run |
-|---|---|---|
-| **Direct + adversarial** | verdict bands, critical errors, malformed/contradictory model output, validator replay per consensus-bound field, injection, URL hardening, appeal authorization, concurrent indexing | `GENVM_VERSION=v0.6.0-rc14 pytest tests/direct/ -v` |
-| **Integration (live)** | deploy + faithful ACCEPT + flipped REJECT on a real network, read back by `evaluation_id` | `gltest tests/integration/ -v -s --network studionet` |
-| **Lint** | GenVM lint + SDK validation | `genvm-lint check contracts/LinguaVerdict.py` |
+Four explicit suites, plus lint. The two offline suites share
+`tests/helpers.py` (sample texts, mock-judgment builders, deploy/submit
+wrappers) and each runs standalone; the two live suites share
+`tests/live_helpers.py` (fee-aware writes waited to FINALIZED,
+read-back by `evaluation_id`). `tests/conftest.py` auto-marks every
+test with its suite name (`-m direct|adversarial|integration|e2e`).
 
+| Suite | Tests | What it covers | Run |
+|---|---|---|---|
+| **Direct** (`tests/direct/`) | 25 passed | core behaviour: verdict bands, derived score, omission/addition/terminology/tone, unicode, input validation, URL-mode evidence binding, concurrent indexing/attribution, appeal lifecycle, validator agreement | `GENVM_VERSION=v0.6.0-rc14 pytest tests/direct/ -v` |
+| **Adversarial** (`tests/adversarial/`) | 85 passed | hostile inputs: flipped negation/numbers/dates/names/amounts and softened obligations, prompt injection in source/translation/context/fetched page/appeal reason, malformed & contradictory LLM output, validator replay disagreeing per consensus-bound field, URL hardening, truncated-evidence rejection, same-language bypass, unauthorized / evidence-swapping appeals | `GENVM_VERSION=v0.6.0-rc14 pytest tests/adversarial/ -v` |
+| **Integration** (`tests/integration/`, live) | 1 passed | method-level live StudioNet: fresh deploy, faithful pair → ACCEPT, every view, read-back by `evaluation_id`, ACCEPTED → FINALIZED asserted per tx | `gltest tests/integration/ -v -s --network studionet` |
+| **E2E** (`tests/e2e/`, live) | 1 passed | full user journey live: flawed translation → REJECT finalized → submitter appeal → linked re-evaluation (`original_id`) → corrected translation → ACCEPT, all records read back by ID, tx lifecycle verified each step | `gltest tests/e2e/ -v -s --network studionet` |
+| **Lint** | clean | GenVM lint + SDK validation | `genvm-lint check contracts/LinguaVerdict.py` |
 
-- **Lint:** `genvm-lint check contracts/LinguaVerdict.py --json`
-  (genvm-linter 0.12.0-rc.1) — clean: `"ok": true`, lint and SDK
-  validation both pass (9 methods: 3 write, 6 view).
-- **Direct mode:** `GENVM_VERSION=v0.6.0-rc14 pytest tests/direct/ -v`
-  (genlayer-test 0.31.0rc1) — **94 passed**. Coverage: faithful
-  ACCEPT (score 100), minor-issue ACCEPT (derived 90), critical REJECT
-  for flipped negation / changed date / wrong party (capped 49),
-  omission and addition REVISE, terminology/tone REVISE, unicode/emoji;
+Default `pytest` runs the two offline suites (110 tests). The live
+suites spend test GEN and wait for finalization, so they are run
+explicitly via gltest, not in CI; CI runs lint + direct + adversarial.
+To run a live suite from a dedicated funded test wallet instead of the
+gltest default account, point `LINGUAVERDICT_TEST_KEY_FILE` at a key
+file **outside** the repo (JSON with a `privateKey` field, or raw hex);
+the key is read in-process only and never printed or committed:
+
+```bash
+LINGUAVERDICT_TEST_KEY_FILE=/path/outside/repo/key.json \
+    gltest tests/e2e/ -v -s --network studionet
+```
+
+- **Lint:** `genvm-lint check contracts/LinguaVerdict.py`
+  (genvm-linter 0.12.0-rc.1) — clean: lint and SDK validation both
+  pass (9 methods: 3 write, 6 view).
+- **Direct (25) + adversarial (85) = 110 passed**
+  (`GENVM_VERSION=v0.6.0-rc14 pytest tests/direct tests/adversarial`,
+  genlayer-test 0.31.0rc1; each suite also passes standalone).
+  Coverage: faithful ACCEPT (score 100), minor-issue ACCEPT (derived
+  90), omission/addition/terminology/tone REVISE, unicode/emoji;
+  critical REJECT (capped 49) for flipped negation, changed date,
+  wrong party, softened obligation, dropped prohibition, changed
+  amount, swapped buyer/seller, flipped medical dosage negation;
   malformed and contradictory LLM output rejected deterministically
   (off-enum, missing/extra fields including a supplied score,
-  critical-without-REJECT, FAIL-with-ACCEPT, all-PASS REJECT,
-  category/criterion contradictions, score-band mismatch, non-JSON);
-  validator replay agreeing (including different advisory wording) and
-  disagreeing on verdict band, criterion, category set, fingerprint,
-  and excerpt, plus leader `[LLM_ERROR]` always disagreeing and leader
+  critical-without-REJECT, critical-with-fidelity-PASS,
+  FAIL-with-ACCEPT, all-PASS REJECT/REVISE, category/criterion
+  contradictions, score-band mismatch in all three bands, non-JSON,
+  non-object); validator replay agreeing (including different advisory
+  wording) and disagreeing on verdict band, each of the four criteria,
+  category set, critical flag, tampered score, fingerprint, and
+  excerpt, plus leader `[LLM_ERROR]` always disagreeing and leader
   `[EXTERNAL]` fetch-error agreement; prompt injection in source,
-  translation, context notes, and a fetched page (delimiter escaping
-  asserted via the mock pattern); same-language bypass attempts,
-  empty/huge/oversized inputs, domain/language validation; URL mode
-  fetching both pages with fingerprint binding, validator refetch
-  disagreement on a changed page, truncated/empty/short fetch rejection
-  with retry, and URL hardening (credentials, localhost, private/IP
-  literals, fragments, control characters); concurrent submissions from
-  two submitters indexed without cross-selection and wrong-id receipts;
-  submitter-only appeal (authorized linked record with original
-  preserved, unauthorized revert, evidence-mismatch revert, URL-mode
-  refetch appeal); and failed-then-retried evaluation leaving no stuck
-  record. Direct mode runs the leader side with mocked LLM/web and
-  replays the validator explicitly; it does not exercise live validator
-  consensus.
-- **Integration:** `tests/integration/test_linguaverdict.py`
-  (gltest, fee-aware: fees quoted from the network and attached only
-  when its policy charges them) deploys and runs faithful ACCEPT +
-  flipped REJECT + read-back by `evaluation_id` with minimal
-  transactions. **Result (2026-12-29): passed on GLSim with installed LLM
-  mocks, and passed on StudioNet with real GenVM consensus** — test
-  deployment (throwaway account, not the owner's)
-  `0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C`; faithful pair tx
-  `0x56ecb20053b47355f3e9b4bad75c1d5846b23c2077259472d9844a7459e1340c`
-  read back ACCEPT score 100 all criteria PASS; flipped pair tx
-  `0xfa5d79dfbef494818e93c0bb45e3f40f464deb17d56ef331cc4ec52f1821856b`
-  read back REJECT score 49, critical=true, fidelity FAIL,
-  categories [negation, numbers_dates].
+  translation, context notes, a fetched page, and the appeal reason
+  (delimiter escaping asserted via the mock pattern); same-language
+  bypass attempts, empty/huge/oversized inputs, domain/language
+  validation; URL mode fetching both pages with fingerprint binding,
+  validator refetch disagreement on a changed page,
+  truncated/empty/short fetch rejection with retry, and URL hardening
+  (credentials, localhost, private/IP literals, fragments, control
+  characters); concurrent submissions from two submitters indexed
+  without cross-selection and wrong-id receipts; submitter-only appeal
+  (authorized linked record with original preserved, unauthorized
+  revert, evidence-mismatch revert, URL-mode refetch appeal); and
+  failed-then-retried evaluation leaving no stuck record. Direct mode
+  runs the leader side with mocked LLM/web and replays the validator
+  explicitly; it does not exercise live validator consensus — the two
+  live suites do.
+- **Integration (live, 2026-12-29): passed on StudioNet** with real
+  GenVM consensus from the dedicated test wallet
+  `0x4192Df1FfeB46dBA048c545194ECCd0AaDA43d3b` (test GEN only).
+  Fresh deployment `0x257e4a14d88d9694790d8f34F93C1dBCdF728193`
+  (deploy tx
+  `0x3eb45224939b1450401460fffb6f97ed6309fc7c11dc4493cdbbd7b1d625ce34`,
+  FINALIZED); faithful pair tx
+  `0xbf34deeb744e1fef6f6789dc5c5c147fd1e9461001c2facb141b1dda735787e3`
+  (FINALIZED) read back by `evaluation_id` 1 as ACCEPT, score 100, all
+  criteria PASS, fingerprints matching the submitted texts; all views
+  (`get_evaluation`, `get_all_evaluations`, `get_evaluation_count`,
+  `get_verdict_counts`, `list_evaluation_ids`,
+  `list_evaluation_ids_for`) asserted, including the explicit
+  not-found error object.
+- **E2E (live, 2026-12-29): passed on StudioNet**, same test wallet.
+  Fresh deployment `0x852315d6f4f5aE87e46AadF9efD823d8D0D13f10`
+  (deploy tx
+  `0xfdb1f1ed44e91f6e3e29a04da03d21eb4ab1af98f327bac19e95b0e679f26af9`,
+  FINALIZED). Journey, each tx FINALIZED and each record read back by
+  ID: flawed translation tx
+  `0xc3cb52d35611c377ff9d3f2226c6f349e24cee9ad968bfe17a393955e0ba0f3b`
+  → evaluation 1 REJECT, score 49, critical=true, fidelity FAIL,
+  categories [negation, numbers_dates]; submitter appeal tx
+  `0x3453f8d61cb48c5a98d1d038fc06fc2774588e38bb89e3d54fe0ea6ca27ed805`
+  → evaluation 2, `original_id` 1, REJECT 49 on the identical evidence,
+  original preserved unchanged; corrected translation tx
+  `0x1c40a77f19626cbf32b110c38c810f2a6b0f1a112e093c9ecb87b63e723b6801`
+  → evaluation 3 ACCEPT, score 100. Note the appeal binds the
+  *identical* evidence by design (fingerprint mismatch reverts), so a
+  corrected translation enters as a fresh evaluation — exactly the
+  journey above.
+- Earlier live evidence (2026-12-29, throwaway account): test
+  deployment `0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C` (recorded in
+  `deployment.json`) with faithful ACCEPT 100 and flipped REJECT 49
+  read back by `evaluation_id`; the GLSim mocked run also passed.
 
 ## Quick start
 
@@ -338,13 +387,18 @@ appears while evaluation 2 is unchanged.
 
 ```text
 contracts/LinguaVerdict.py       the intelligent contract (no frontend)
-tests/direct/                   direct-mode + adversarial pytest suite
-tests/integration/              live-network consensus test (gltest)
+tests/conftest.py               suite markers + shared-helper path
+tests/helpers.py                shared direct/adversarial helpers
+tests/live_helpers.py           shared live-suite helpers (gltest)
+tests/direct/                   core behaviour, direct mode (25 tests)
+tests/adversarial/              hostile inputs, direct mode (85 tests)
+tests/integration/              method-level live StudioNet (gltest)
+tests/e2e/                      full user journey, live (gltest)
 scripts/verify_deployment.py    the address on file is this contract
 deployment.json                 recorded deployment (test; see status)
 gltest.config.yaml              gltest networks and contract path
 requirements.txt                pinned test/lint tooling
-.github/workflows/ci.yml        lint + direct tests
+.github/workflows/ci.yml        lint + direct + adversarial tests
 SUBMISSION.md                   the short pack for a reviewer
 ```
 

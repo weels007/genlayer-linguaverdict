@@ -53,10 +53,13 @@ pays nobody; it produces the verdict record only.
 Reviewer test (full pairs in the repo README): a faithful Indonesian →
 English lease clause ACCEPTs; the same clause with the prohibition and
 date flipped REJECTs with a critical error; a marketing translation that
-drops the "online store only" condition REVISEs. Direct-mode tests with
-validator replay cover the consensus rules and adversarial paths
-(injection, malformed/contradictory model output, URL hardening,
-appeal authorization); the integration test exercises live consensus.
+drops the "online store only" condition REVISEs. Four explicit test
+suites: direct (25 tests, core behaviour) and adversarial (85 tests —
+injection, malformed/contradictory model output, validator replay per
+consensus-bound field, URL hardening, appeal authorization) in direct
+mode with validator replay; integration (method-level live StudioNet)
+and e2e (full journey: flawed REJECT → appeal → corrected ACCEPT)
+exercising live consensus with every transaction finalized.
 
 **Contribution date**
 2026-12-29
@@ -64,7 +67,7 @@ appeal authorization); the integration test exercises live consensus.
 **Evidence links**
 - Public repo: https://github.com/weels007/genlayer-linguaverdict
 - Contract source: https://github.com/weels007/genlayer-linguaverdict/blob/main/contracts/LinguaVerdict.py
-- Repo layout (contract-only, no frontend): `contracts/LinguaVerdict.py`, `tests/direct/` (94 direct + adversarial tests), `tests/integration/` (live consensus), `deployment.json`, `scripts/verify_deployment.py`, `gltest.config.yaml`, `requirements.txt`, `LICENSE`, `README.md`, `SUBMISSION.md`
+- Repo layout (contract-only, no frontend): `contracts/LinguaVerdict.py`, `tests/direct/` (25 core tests), `tests/adversarial/` (85 hostile-input tests), `tests/integration/` (live StudioNet), `tests/e2e/` (live user journey), `tests/helpers.py` + `tests/live_helpers.py` + `tests/conftest.py` (shared), `deployment.json`, `scripts/verify_deployment.py`, `gltest.config.yaml`, `requirements.txt`, `LICENSE`, `README.md`, `SUBMISSION.md`
 - Test deployment (throwaway account, 2026-12-29, live consensus proof): `0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C` — recorded in `deployment.json` with source revision `2033b4ff78cc`
 - Deployed contract address (Studio, owner's wallet): <address after deploy — then update deployment.json>
 - Example evaluation tx: https://explorer-studio.genlayer.com/tx/0xfab92dccc063750fb204f056fb50cbac448c9914b3f75690e89c11cb2982cdbf (evaluation #3, ACCEPT 100, read back by ID)
@@ -90,6 +93,8 @@ that the source is the genuine original document.
 - [ ] Contract deployed in GenLayer Studio with Bolt's wallet signature; deployment.json + README address/revision updated to that deployment (test deployment replaced)
 - [ ] One real `submit_evaluation` cycle run; verdict JSON matches `get_evaluation`
 - [ ] Ideally all three README sample pairs run (ACCEPT / REJECT / REVISE)
-- [x] Integration test run on studionet 2026-12-29: passed (test deployment 0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C, ACCEPT 100 + REJECT 49 read back by evaluation_id); GLSim mocked run also passed
+- [x] Four suites restructured and proven 2026-12-29: direct 25 + adversarial 85 = 110 offline passed (each standalone), genvm-lint clean
+- [x] Integration suite run on studionet 2026-12-29: passed, all txs FINALIZED (fresh deployment 0x257e4a14d88d9694790d8f34F93C1dBCdF728193, faithful ACCEPT 100 read back by evaluation_id, all views asserted); earlier throwaway deployment 0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C ACCEPT 100 + REJECT 49; GLSim mocked run also passed
+- [x] E2E suite run on studionet 2026-12-29: passed, all txs FINALIZED (fresh deployment 0x852315d6f4f5aE87e46AadF9efD823d8D0D13f10; flawed REJECT 49 critical → appeal evaluation 2 original_id 1 REJECT 49, original preserved → corrected ACCEPT 100; all read back by ID)
 - [x] Evidence placeholders above replaced with real repo/address/tx links
 - [ ] Final Portal form shown to Bolt for submit approval
