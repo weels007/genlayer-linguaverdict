@@ -1,22 +1,39 @@
-"""Shared helpers for the live suites (tests/integration, tests/e2e).
+"""Shared helpers for the live suites (tests/integration, tests/e2e)
+and the wallet smoke script (scripts/smoke.py).
 
 Fee-aware per the official integration-tests skill: fees are quoted
 from the network and attached only when its policy charges them
 (studionet does; GLSim / gasless local Studio does not). Writes wait
 for FINALIZED (not just ACCEPTED/decided) and assert that lifecycle
 state on the receipt, so a passing live test proves the full
-ACCEPTED -> FINALIZED path.
+ACCEPTED -> FINALIZED path. Refusals are first-class too:
+``write_refused`` sends a write that must roll back, waits for it to
+finalize, and asserts the execution failed while state stayed put —
+a contract that raises [EXPECTED] still produces a FINALIZED
+transaction, because the committee agrees the call rolled back.
 
-Account: by default the gltest ``default_account`` fixture is used.
-Set ``LINGUAVERDICT_TEST_KEY_FILE`` to a key file OUTSIDE the repo
-(JSON with a ``privateKey``/``private_key`` field, or a raw hex key)
-to run from a dedicated funded test wallet instead. The key is read
-in-process only; it is never printed or written anywhere.
+Accounts: by default the gltest ``default_account`` fixture is the
+submitter. Set ``LINGUAVERDICT_TEST_KEY_FILE`` to a key file OUTSIDE
+the repo (JSON with a ``privateKey``/``private_key`` field, or a raw
+hex key) — or ``LINGUAVERDICT_TEST_KEY`` to the key itself (CI
+secret) — to run from a dedicated funded test wallet instead. The
+second actor (stranger) resolves the same way from
+``LINGUAVERDICT_STRANGER_KEY_FILE`` / ``LINGUAVERDICT_STRANGER_KEY``.
+Keys are read in-process only; they are never printed or written
+anywhere.
+
+Evidence: every live transaction sent through these helpers is
+recorded into ``evidence.json`` at the repo root (suite, scenario,
+label, contract address, tx hash, lifecycle, execution outcome,
+timestamp; verdict/score/evaluation_id attached after read-back).
+Set ``LINGUAVERDICT_EVIDENCE=0`` to disable recording.
 """
 
+import datetime
 import json
 import os
 import pathlib
+import threading
 import time
 
 from genlayer_py import create_account
@@ -30,26 +47,186 @@ FEE_KEYS = ("distribution", "messageAllocations", "feeValue")
 WAIT_INTERVAL_MS = 5000
 WAIT_RETRIES = 240
 
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+EVIDENCE_PATH = ROOT / "evidence.json"
+DEPLOYMENT_PATH = ROOT / "deployment.json"
 
-def resolve_account(default_account):
-    """Dedicated test wallet from LINGUAVERDICT_TEST_KEY_FILE, else default."""
-    key_file = os.environ.get("LINGUAVERDICT_TEST_KEY_FILE")
-    if not key_file:
-        print("ACCOUNT default (gltest)", default_account.address)
-        return default_account
-    raw = pathlib.Path(key_file).expanduser().read_text().strip()
+# ----------------------------------------------------------------------
+# Evidence recording (evidence.json at the repo root)
+# ----------------------------------------------------------------------
+
+_evidence_lock = threading.Lock()
+_evidence_context = {"suite": "live", "scenario": "unlabelled"}
+
+
+def set_evidence_context(suite, scenario):
+    """Name the suite/scenario subsequent transactions belong to."""
+    _evidence_context["suite"] = suite
+    _evidence_context["scenario"] = scenario
+
+
+def _evidence_enabled():
+    return os.environ.get("LINGUAVERDICT_EVIDENCE", "1") != "0"
+
+
+def _load_evidence():
+    if EVIDENCE_PATH.exists():
+        try:
+            return json.loads(EVIDENCE_PATH.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass
+    canonical = {}
+    if DEPLOYMENT_PATH.exists():
+        try:
+            canonical = json.loads(DEPLOYMENT_PATH.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            canonical = {}
+    return {
+        "contract": "LinguaVerdict",
+        "canonical_address": canonical.get("address"),
+        "network": "GenLayer Studio (studionet)",
+        "chain_id": 61999,
+        "explorer": "https://explorer-studio.genlayer.com",
+        "note": (
+            "Generated/updated by the live suites (tests/integration, "
+            "tests/e2e) and scripts/smoke.py via tests/live_helpers.py. "
+            "Each entry is one real StudioNet transaction waited to "
+            "FINALIZED; verdict/score are read back by evaluation_id. "
+            "Entries are keyed by suite+scenario+label, latest run wins."
+        ),
+        "scenarios": [],
+    }
+
+
+def _save_evidence(payload):
+    tmp = EVIDENCE_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(EVIDENCE_PATH)
+
+
+def record_evidence(label, contract_address, receipt, outcome, extra=None):
+    """Merge one transaction into evidence.json (thread-safe)."""
+    if not _evidence_enabled():
+        return
+    entry = {
+        "suite": _evidence_context["suite"],
+        "scenario": _evidence_context["scenario"],
+        "label": label,
+        "contract_address": contract_address,
+        "tx_hash": tx_hash(receipt),
+        "lifecycle": lifecycle_state(receipt),
+        "finalized": lifecycle_state(receipt) in ("finalized", "7"),
+        "outcome": outcome,
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    if extra:
+        entry.update(extra)
+    with _evidence_lock:
+        payload = _load_evidence()
+        # Keep the canonical address in step with deployment.json.
+        if DEPLOYMENT_PATH.exists():
+            try:
+                deployment = json.loads(
+                    DEPLOYMENT_PATH.read_text(encoding="utf-8")
+                )
+                if deployment.get("address"):
+                    payload["canonical_address"] = deployment["address"]
+            except (json.JSONDecodeError, OSError):
+                pass
+        scenarios = payload.setdefault("scenarios", [])
+        key = (entry["suite"], entry["scenario"], entry["label"])
+        for index, existing in enumerate(scenarios):
+            if (existing.get("suite"), existing.get("scenario"),
+                    existing.get("label")) == key:
+                scenarios[index] = entry
+                break
+        else:
+            scenarios.append(entry)
+        payload["updated_at"] = entry["timestamp"]
+        _save_evidence(payload)
+
+
+def attach_result(label, **fields):
+    """Attach read-back fields (evaluation_id/verdict/score/...) to the
+    evidence entry recorded for ``label`` in the current scenario."""
+    if not _evidence_enabled():
+        return
+    with _evidence_lock:
+        payload = _load_evidence()
+        for entry in payload.get("scenarios", []):
+            if (entry.get("suite") == _evidence_context["suite"]
+                    and entry.get("scenario") == _evidence_context["scenario"]
+                    and entry.get("label") == label):
+                entry.update(fields)
+                break
+        payload["updated_at"] = datetime.datetime.now(
+            datetime.timezone.utc
+        ).isoformat()
+        _save_evidence(payload)
+
+
+# ----------------------------------------------------------------------
+# Accounts
+# ----------------------------------------------------------------------
+
+
+def _account_from_env(file_var, key_var, label):
+    key_file = os.environ.get(file_var)
+    raw_key = os.environ.get(key_var)
+    if key_file:
+        raw = pathlib.Path(key_file).expanduser().read_text().strip()
+    elif raw_key:
+        raw = raw_key.strip()
+    else:
+        return None
     try:
         parsed = json.loads(raw)
         private_key = parsed.get("privateKey") or parsed.get("private_key")
     except json.JSONDecodeError:
         private_key = raw
     if not private_key:
-        raise ValueError(
-            "LINGUAVERDICT_TEST_KEY_FILE has no privateKey/private_key field"
-        )
+        raise ValueError(f"{file_var}/{key_var} has no privateKey field")
     account = create_account(private_key)
-    print("ACCOUNT dedicated test wallet", account.address)
+    print(f"ACCOUNT {label}", account.address)
     return account
+
+
+def resolve_account(default_account=None):
+    """Dedicated test wallet from env, else the gltest default."""
+    account = _account_from_env(
+        "LINGUAVERDICT_TEST_KEY_FILE", "LINGUAVERDICT_TEST_KEY",
+        "dedicated test wallet",
+    )
+    if account is not None:
+        return account
+    if default_account is None:
+        raise RuntimeError(
+            "no test wallet: set LINGUAVERDICT_TEST_KEY_FILE (key file "
+            "outside the repo) or LINGUAVERDICT_TEST_KEY"
+        )
+    print("ACCOUNT default (gltest)", default_account.address)
+    return default_account
+
+
+def resolve_stranger_account():
+    """Second actor for multi-wallet scenarios. Required: the numbered
+    live suites assert per-submitter attribution, so a missing stranger
+    wallet is a hard error, not a skip."""
+    account = _account_from_env(
+        "LINGUAVERDICT_STRANGER_KEY_FILE", "LINGUAVERDICT_STRANGER_KEY",
+        "stranger wallet",
+    )
+    if account is None:
+        raise RuntimeError(
+            "no stranger wallet: set LINGUAVERDICT_STRANGER_KEY_FILE "
+            "(key file outside the repo) or LINGUAVERDICT_STRANGER_KEY"
+        )
+    return account
+
+
+# ----------------------------------------------------------------------
+# Receipts
+# ----------------------------------------------------------------------
 
 
 def _fees_kwargs(estimate):
@@ -86,12 +263,34 @@ def lifecycle_state(receipt):
     return str(getattr(status, "value", status)).lower() if status else None
 
 
+def rollback_reason(receipt):
+    """The leader's error payload for a rolled-back write, if present."""
+    leader = (receipt.get("consensus_data") or {}).get("leader_receipt")
+    if isinstance(leader, list):
+        leader = leader[0] if leader else None
+    if isinstance(leader, dict) and isinstance(leader.get("result"), dict):
+        return str(leader["result"].get("payload", ""))
+    return str(receipt.get("result_name") or "")
+
+
 def assert_finalized(receipt, label):
     state = lifecycle_state(receipt)
     print(f"TX {label} {tx_hash(receipt)} lifecycle={state}")
-    assert tx_execution_succeeded(receipt), f"{label} execution failed"
     assert state in ("finalized", "7"), (
         f"{label} not FINALIZED (lifecycle={state!r})"
+    )
+
+
+# ----------------------------------------------------------------------
+# Writes (gltest factory contracts)
+# ----------------------------------------------------------------------
+
+
+def bind_contract(contract_address, account):
+    """A contract handle bound to ``account`` as the caller."""
+    factory = get_contract_factory("LinguaVerdict")
+    return factory.build_contract(
+        contract_address=contract_address, account=account
     )
 
 
@@ -107,28 +306,91 @@ def deploy(gl_client, account):
         **_fees_kwargs(gl_client.estimate_transaction_fees()),
     )
     assert_finalized(receipt, "deploy")
+    assert tx_execution_succeeded(receipt), "deploy execution failed"
     contract = factory.build_contract(
         contract_address=extract_contract_address(receipt), account=account
     )
     print("CONTRACT_ADDRESS", contract.address)
+    record_evidence("deploy", contract.address, receipt, "deployed")
     return contract, receipt
 
 
-def write(gl_client, account, contract, method, args, label):
-    """One fee-aware write, waited to FINALIZED and asserted."""
-    estimate = gl_client.estimate_transaction_fees_for_write(
-        address=contract.address,
-        function_name=method,
-        account=account,
-        args=args,
-    )
-    receipt = getattr(contract, method)(args=args).transact(
+def _estimate_write_fees(gl_client, account, contract, method, args):
+    """Quote fees for one write. A write that will roll back can make
+    the per-write estimator fail; fall back to the generic quote so
+    the refusal itself still reaches the chain."""
+    try:
+        return gl_client.estimate_transaction_fees_for_write(
+            address=contract.address,
+            function_name=method,
+            account=account,
+            args=args,
+        )
+    except Exception as error:
+        print(f"FEE-ESTIMATE fallback for {method}: {type(error).__name__}")
+        return gl_client.estimate_transaction_fees()
+
+
+def _transact(gl_client, account, contract, method, args):
+    estimate = _estimate_write_fees(gl_client, account, contract, method, args)
+    return getattr(contract, method)(args=args).transact(
         wait_until="finalized",
         wait_interval=WAIT_INTERVAL_MS,
         wait_retries=WAIT_RETRIES,
         **_fees_kwargs(estimate),
     )
+
+
+def write(gl_client, account, contract, method, args, label):
+    """One fee-aware write, waited to FINALIZED, execution asserted."""
+    receipt = _transact(gl_client, account, contract, method, args)
     assert_finalized(receipt, label)
+    assert tx_execution_succeeded(receipt), (
+        f"{label} execution failed: {rollback_reason(receipt)}"
+    )
+    record_evidence(label, contract.address, receipt, "succeeded")
+    return receipt
+
+
+def attempt_write(gl_client, account, contract, method, args, label):
+    """One write whose outcome is reported, not asserted: returns
+    (receipt, succeeded). For judgment scenarios where validator
+    disagreement legitimately leaves the evaluation undetermined and
+    the scenario retries with an adjusted input."""
+    receipt = _transact(gl_client, account, contract, method, args)
+    assert_finalized(receipt, label)
+    succeeded = tx_execution_succeeded(receipt)
+    print(f"TX {label} succeeded={succeeded} "
+          f"reason={rollback_reason(receipt)[:200]}")
+    record_evidence(
+        label, contract.address, receipt,
+        "succeeded" if succeeded else "undetermined_or_refused",
+        extra={"rollback_reason": rollback_reason(receipt)[:300]}
+        if not succeeded else None,
+    )
+    return receipt, succeeded
+
+
+def write_refused(gl_client, account, contract, method, args, label,
+                  expect_in_reason=None):
+    """One write that MUST roll back on-chain: finalized, execution
+    failed, and (when given) the rollback reason names the guard."""
+    receipt = _transact(gl_client, account, contract, method, args)
+    assert_finalized(receipt, label)
+    reason = rollback_reason(receipt)
+    print(f"TX {label} refused reason={reason[:300]}")
+    assert not tx_execution_succeeded(receipt), (
+        f"{label} should have been refused on-chain but succeeded"
+    )
+    if expect_in_reason:
+        assert expect_in_reason in reason, (
+            f"{label} rollback reason {reason!r} does not contain "
+            f"{expect_in_reason!r}"
+        )
+    record_evidence(
+        label, contract.address, receipt, "refused",
+        extra={"rollback_reason": reason[:300]},
+    )
     return receipt
 
 

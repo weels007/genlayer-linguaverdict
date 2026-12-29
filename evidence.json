@@ -1,0 +1,9 @@
+{
+  "contract": "LinguaVerdict",
+  "canonical_address": "0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C",
+  "network": "GenLayer Studio (studionet)",
+  "chain_id": 61999,
+  "explorer": "https://explorer-studio.genlayer.com",
+  "note": "Generated/updated by the live suites (tests/integration, tests/e2e) and scripts/smoke.py via tests/live_helpers.py. Each entry is one real StudioNet transaction waited to FINALIZED; verdict/score are read back by evaluation_id. Entries are keyed by suite+scenario+label, latest run wins.",
+  "scenarios": []
+}
