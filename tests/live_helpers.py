@@ -42,10 +42,13 @@ from gltest.assertions import tx_execution_succeeded
 from gltest.utils import extract_contract_address
 
 FEE_KEYS = ("distribution", "messageAllocations", "feeValue")
-# Finalization can lag acceptance; poll generously but bounded
-# (240 x 5s = 20 minutes worst case per transaction).
+# Finalization can lag acceptance by a lot when validators split and
+# leadership rotates: a REVISE-band judgment took over 20 minutes to
+# finalize on studionet (2026-12-29) while ACCEPT/REJECT-critical
+# judgments finalized in ~3 minutes. Poll generously but bounded
+# (720 x 5s = 60 minutes worst case per transaction).
 WAIT_INTERVAL_MS = 5000
-WAIT_RETRIES = 240
+WAIT_RETRIES = 720
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 EVIDENCE_PATH = ROOT / "evidence.json"
@@ -108,11 +111,29 @@ def record_evidence(label, contract_address, receipt, outcome, extra=None):
     """Merge one transaction into evidence.json (thread-safe)."""
     if not _evidence_enabled():
         return
+    canonical_address = None
+    if DEPLOYMENT_PATH.exists():
+        try:
+            canonical_address = json.loads(
+                DEPLOYMENT_PATH.read_text(encoding="utf-8")
+            ).get("address")
+        except (json.JSONDecodeError, OSError):
+            canonical_address = None
     entry = {
         "suite": _evidence_context["suite"],
         "scenario": _evidence_context["scenario"],
         "label": label,
         "contract_address": contract_address,
+        # "canonical" = the pinned deployment.json address a reviewer
+        # opens in the explorer; "fresh_deploy" = a throwaway copy a
+        # live suite deployed for isolation. Never conflated.
+        "target": (
+            "canonical"
+            if canonical_address
+            and contract_address
+            and contract_address.lower() == canonical_address.lower()
+            else "fresh_deploy"
+        ),
         "tx_hash": tx_hash(receipt),
         "lifecycle": lifecycle_state(receipt),
         "finalized": lifecycle_state(receipt) in ("finalized", "7"),
@@ -269,7 +290,10 @@ def rollback_reason(receipt):
     if isinstance(leader, list):
         leader = leader[0] if leader else None
     if isinstance(leader, dict) and isinstance(leader.get("result"), dict):
-        return str(leader["result"].get("payload", ""))
+        payload = leader["result"].get("payload", "")
+        if isinstance(payload, dict) and payload.get("readable"):
+            return str(payload["readable"])
+        return str(payload)
     return str(receipt.get("result_name") or "")
 
 
@@ -297,14 +321,27 @@ def bind_contract(contract_address, account):
 def deploy(gl_client, account):
     """Deploy fresh, wait for finalization, return (contract, receipt)."""
     factory = get_contract_factory("LinguaVerdict")
-    receipt = factory.deploy_contract_tx(
-        args=[],
-        account=account,
-        wait_until="finalized",
-        wait_interval=WAIT_INTERVAL_MS,
-        wait_retries=WAIT_RETRIES,
-        **_fees_kwargs(gl_client.estimate_transaction_fees()),
-    )
+    # The deploy poll can die on a transient Studio RPC error; retry
+    # the deployment (a duplicate throwaway deployment is harmless,
+    # evidence records the one the suite actually drives).
+    receipt = None
+    for attempt in range(3):
+        try:
+            receipt = factory.deploy_contract_tx(
+                args=[],
+                account=account,
+                wait_until="finalized",
+                wait_interval=WAIT_INTERVAL_MS,
+                wait_retries=240,
+                **_fees_kwargs(gl_client.estimate_transaction_fees()),
+            )
+            break
+        except Exception as error:
+            print(f"DEPLOY attempt {attempt + 1} failed: "
+                  f"{type(error).__name__}: {str(error)[:200]}")
+            if attempt == 2:
+                raise
+            time.sleep(20)
     assert_finalized(receipt, "deploy")
     assert tx_execution_succeeded(receipt), "deploy execution failed"
     contract = factory.build_contract(
@@ -331,24 +368,76 @@ def _estimate_write_fees(gl_client, account, contract, method, args):
         return gl_client.estimate_transaction_fees()
 
 
-def _transact(gl_client, account, contract, method, args):
+def wait_finalized(client, transaction_hash, label):
+    """Wait for FINALIZED, surviving transient RPC failures.
+
+    The receipt poll itself can die on a transient Studio error
+    (empty response body, server-busy) long after the transaction
+    was accepted; the hash is known here, so keep polling in chunks
+    until the total budget is spent instead of losing the write.
+    """
+    deadline = time.time() + WAIT_RETRIES * WAIT_INTERVAL_MS / 1000
+    while True:
+        try:
+            return client.wait_for_transaction_receipt(
+                transaction_hash,
+                wait_until="finalized",
+                interval=WAIT_INTERVAL_MS,
+                retries=60,
+            )
+        except Exception as error:
+            message = str(error)
+            if "canceled" in message or "cancelled" in message:
+                raise
+            if time.time() >= deadline:
+                raise
+            print(f"WAIT {label} still finalizing "
+                  f"({type(error).__name__}: {message[:160]})")
+            time.sleep(10)
+
+
+def _transact(gl_client, account, contract, method, args, label="write"):
     estimate = _estimate_write_fees(gl_client, account, contract, method, args)
-    return getattr(contract, method)(args=args).transact(
-        wait_until="finalized",
-        wait_interval=WAIT_INTERVAL_MS,
-        wait_retries=WAIT_RETRIES,
-        **_fees_kwargs(estimate),
-    )
+    # A stale nonce read can reject the send before any transaction
+    # exists (NonceTooLow); resending is safe in that case only.
+    for send_attempt in range(4):
+        try:
+            transaction_hash = gl_client.write_contract(
+                contract.address, method, account=account, args=args,
+                **_fees_kwargs(estimate),
+            )
+            break
+        except Exception as error:
+            if "NonceTooLow" not in str(error) or send_attempt == 3:
+                raise
+            print(f"SEND {label} nonce retry {send_attempt + 1}")
+            time.sleep(15)
+    print(f"TX {label} sent {transaction_hash}")
+    try:
+        receipt = wait_finalized(gl_client, transaction_hash, label)
+    except Exception:
+        record_evidence(
+            label, contract.address, {"hash": transaction_hash},
+            "wait_failed",
+        )
+        raise
+    if isinstance(receipt, dict) and not receipt.get("hash"):
+        receipt["hash"] = transaction_hash
+    return receipt
 
 
 def write(gl_client, account, contract, method, args, label):
     """One fee-aware write, waited to FINALIZED, execution asserted."""
-    receipt = _transact(gl_client, account, contract, method, args)
+    receipt = _transact(gl_client, account, contract, method, args, label)
     assert_finalized(receipt, label)
+    record_evidence(label, contract.address, receipt,
+                    "succeeded" if tx_execution_succeeded(receipt)
+                    else "undetermined_or_refused",
+                    extra={"rollback_reason": rollback_reason(receipt)[:300]}
+                    if not tx_execution_succeeded(receipt) else None)
     assert tx_execution_succeeded(receipt), (
         f"{label} execution failed: {rollback_reason(receipt)}"
     )
-    record_evidence(label, contract.address, receipt, "succeeded")
     return receipt
 
 
@@ -357,7 +446,7 @@ def attempt_write(gl_client, account, contract, method, args, label):
     (receipt, succeeded). For judgment scenarios where validator
     disagreement legitimately leaves the evaluation undetermined and
     the scenario retries with an adjusted input."""
-    receipt = _transact(gl_client, account, contract, method, args)
+    receipt = _transact(gl_client, account, contract, method, args, label)
     assert_finalized(receipt, label)
     succeeded = tx_execution_succeeded(receipt)
     print(f"TX {label} succeeded={succeeded} "
@@ -375,10 +464,15 @@ def write_refused(gl_client, account, contract, method, args, label,
                   expect_in_reason=None):
     """One write that MUST roll back on-chain: finalized, execution
     failed, and (when given) the rollback reason names the guard."""
-    receipt = _transact(gl_client, account, contract, method, args)
+    receipt = _transact(gl_client, account, contract, method, args, label)
     assert_finalized(receipt, label)
     reason = rollback_reason(receipt)
     print(f"TX {label} refused reason={reason[:300]}")
+    record_evidence(
+        label, contract.address, receipt,
+        "refused" if not tx_execution_succeeded(receipt) else "succeeded",
+        extra={"rollback_reason": reason[:300]},
+    )
     assert not tx_execution_succeeded(receipt), (
         f"{label} should have been refused on-chain but succeeded"
     )
@@ -387,10 +481,6 @@ def write_refused(gl_client, account, contract, method, args, label,
             f"{label} rollback reason {reason!r} does not contain "
             f"{expect_in_reason!r}"
         )
-    record_evidence(
-        label, contract.address, receipt, "refused",
-        extra={"rollback_reason": reason[:300]},
-    )
     return receipt
 
 

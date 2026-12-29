@@ -252,7 +252,7 @@ def test_13_url_mode_private_and_truncated_refused(live):
         ["https://localhost/internal-source", TRANSLATION_URL,
          "Indonesian", "English", "general", ""],
         "url_private_host_refused",
-        expect_in_reason="localhost",
+        expect_in_reason="public hostname",
     )
     assert _count(live) == before
     # IP literal host: refused before any fetch.

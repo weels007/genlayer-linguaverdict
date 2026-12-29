@@ -103,29 +103,57 @@ REVISE_CANDIDATES = [
     ),
 ]
 
-# Terminology/tone candidates: meaning and obligations preserved, but
-# domain terms replaced with slang and the formal register dropped.
-# Expected: tone FAIL and/or terminology ISSUE/FAIL, verdict REVISE or
-# REJECT, never ACCEPT, no critical error.
+# Terminology/tone candidates: meaning, obligations, and domain terms
+# preserved precisely, but the formal register dropped. Designed so
+# ONLY tone fails (fidelity/completeness/terminology PASS, categories
+# [tone_register], score 70): earlier slang-heavy variants split
+# validators on fidelity/terminology boundaries and finalized
+# undetermined (leader REVISE 60 both times, 2026-12-29), so these
+# keep every term exact and move only the register.
 TONE_CANDIDATES = [
     (
         "Pasien harus mengonsumsi obat ini setelah makan dan segera "
         "menghubungi dokter apabila muncul ruam, sesak napas, atau "
         "pembengkakan pada wajah.",
-        "Yo, pop this pill after you eat and hit up your doc real quick "
-        "if you get a rash, can't breathe, or your face puffs up.",
+        "Hey, take this medicine after eating and call your doctor "
+        "right away if a rash shows up, you get short of breath, or "
+        "your face swells up. Seriously, don't wait around on this one.",
         "medical",
-        "formal medical instruction rendered as slang",
+        "formal medical instruction, precise terms, casual register",
+    ),
+    (
+        "Dengan hormat, kami menginformasikan bahwa permohonan Anda "
+        "telah kami terima dan saat ini sedang dalam proses peninjauan "
+        "oleh tim kami. Kami akan menghubungi Anda kembali setelah "
+        "proses tersebut selesai. Terima kasih atas kesabaran Anda.",
+        "Hey there! Just letting you know we've received your "
+        "application and our team is looking it over right now. "
+        "We'll get back to you once that's done. Thanks a lot for "
+        "your patience!",
+        "general",
+        "formal business letter rendered chatty, content exact",
     ),
     (
         "Perjanjian ini tunduk pada hukum Republik Indonesia dan setiap "
         "sengketa yang timbul akan diselesaikan melalui arbitrase di "
         "Jakarta sesuai dengan peraturan yang berlaku.",
-        "This deal follows Indonesian law and any fights that pop up "
-        "get sorted out through arbitration in Jakarta under the rules "
-        "that apply.",
+        "Hey, so this agreement is governed by Indonesian law, and if "
+        "any dispute comes up it'll be settled through arbitration in "
+        "Jakarta under the applicable rules. That's the deal, folks.",
         "legal",
-        "formal legal clause rendered casually",
+        "formal legal clause, precise terms, casual register",
+    ),
+    (
+        "Pengumuman resmi: perpustakaan kota akan tutup selama libur "
+        "akhir tahun dan akan dibuka kembali pada hari kerja pertama "
+        "tahun berikutnya. Anggota dapat memperpanjang masa pinjam "
+        "buku melalui situs web perpustakaan.",
+        "Hey everyone! The city library is closing for the year-end "
+        "holiday and will open again on the first working day of next "
+        "year. Members can extend their book loans through the "
+        "library website. See you soon!",
+        "general",
+        "official announcement rendered chatty, content exact",
     ),
 ]
 

@@ -35,13 +35,12 @@ sys.path.insert(0, str(ROOT / "tests"))
 from helpers import FAITHFUL_EN, FLIPPED_EN, SOURCE_ID, fingerprint  # noqa: E402
 from live_helpers import (  # noqa: E402
     FEE_KEYS,
-    WAIT_INTERVAL_MS,
-    WAIT_RETRIES,
     attach_result,
     call_retry,
     record_evidence,
     resolve_account,
     set_evidence_context,
+    wait_finalized,
 )
 
 DEPLOYMENT_PATH = ROOT / "deployment.json"
@@ -70,7 +69,13 @@ def deployed_address() -> str:
 def execution_succeeded(receipt) -> bool:
     if not isinstance(receipt, dict):
         return False
-    if receipt.get("status_name") not in ("ACCEPTED", "FINALIZED"):
+    lifecycle = receipt.get("lifecycle")
+    if isinstance(lifecycle, dict):
+        if lifecycle.get("state") != "finalized":
+            return False
+        if lifecycle.get("outcome") not in (None, "accepted"):
+            return False
+    elif receipt.get("status_name") not in ("ACCEPTED", "FINALIZED"):
         return False
     leader = (receipt.get("consensus_data") or {}).get("leader_receipt")
     if isinstance(leader, list):
@@ -110,17 +115,16 @@ def submit(client, account, address, label, translation, notes):
         address, "submit_evaluation", account=account, args=args, **fees
     )
     print(f"[smoke] {label} tx {tx_hash}")
-    receipt = client.wait_for_transaction_receipt(
-        tx_hash,
-        wait_until="finalized",
-        interval=WAIT_INTERVAL_MS,
-        retries=WAIT_RETRIES,
-    )
+    receipt = wait_finalized(client, tx_hash, label)
     if isinstance(receipt, dict) and not receipt.get("hash"):
         receipt["hash"] = tx_hash
+    lifecycle = receipt.get("lifecycle") if isinstance(receipt, dict) else None
     status = receipt.get("status_name") if isinstance(receipt, dict) else None
-    print(f"[smoke] {label} status {status}")
-    if status != "FINALIZED" or not execution_succeeded(receipt):
+    print(f"[smoke] {label} lifecycle {lifecycle} status {status}")
+    finalized = (
+        isinstance(lifecycle, dict) and lifecycle.get("state") == "finalized"
+    ) or status == "FINALIZED"
+    if not finalized or not execution_succeeded(receipt):
         raise SystemExit(f"[smoke] {label} did not finalize successfully")
     record_evidence(label, address, receipt, "succeeded")
 

@@ -53,13 +53,18 @@ pays nobody; it produces the verdict record only.
 Reviewer test (full pairs in the repo README): a faithful Indonesian →
 English lease clause ACCEPTs; the same clause with the prohibition and
 date flipped REJECTs with a critical error; a marketing translation that
-drops the "online store only" condition REVISEs. Four explicit test
-suites: direct (25 tests, core behaviour) and adversarial (85 tests —
-injection, malformed/contradictory model output, validator replay per
-consensus-bound field, URL hardening, appeal authorization) in direct
-mode with validator replay; integration (method-level live StudioNet)
-and e2e (full journey: flawed REJECT → appeal → corrected ACCEPT)
-exercising live consensus with every transaction finalized.
+drops the "online store only" condition REVISEs. Five explicit test
+suites plus a wallet smoke script: direct (25 tests, core behaviour)
+and adversarial (85 tests — injection, malformed/contradictory model
+output, validator replay per consensus-bound field, URL hardening,
+appeal authorization) in direct mode with validator replay;
+integration (7 numbered live judgment scenarios) and e2e (7 numbered
+live guard scenarios) on fresh deployments for isolation; and
+live_canonical (14 numbered scenarios) plus scripts/smoke.py driving
+the pinned deployment address itself, so the submitted address's
+explorer history shows every verdict band, URL mode, appeals, and
+on-chain refusals. evidence.json records every live transaction with
+its contract address and target (canonical vs fresh_deploy).
 
 **Contribution date**
 2026-12-29
@@ -67,9 +72,11 @@ exercising live consensus with every transaction finalized.
 **Evidence links**
 - Public repo: https://github.com/weels007/genlayer-linguaverdict
 - Contract source: https://github.com/weels007/genlayer-linguaverdict/blob/main/contracts/LinguaVerdict.py
-- Repo layout (contract-only, no frontend): `contracts/LinguaVerdict.py`, `tests/direct/` (25 core tests), `tests/adversarial/` (85 hostile-input tests), `tests/integration/` (live StudioNet), `tests/e2e/` (live user journey), `tests/helpers.py` + `tests/live_helpers.py` + `tests/conftest.py` (shared), `deployment.json`, `scripts/verify_deployment.py`, `gltest.config.yaml`, `requirements.txt`, `LICENSE`, `README.md`, `SUBMISSION.md`
+- Repo layout (contract-only, no frontend): `contracts/LinguaVerdict.py`, `tests/direct/` (25 core tests), `tests/adversarial/` (85 hostile-input tests), `tests/integration/` (7 numbered live judgment scenarios, fresh deploy), `tests/e2e/` (7 numbered live guard scenarios, fresh deploy), `tests/live_canonical/` (14 numbered scenarios on the pinned deployment), `scripts/smoke.py` (wallet smoke on the pinned deployment), `examples/url-mode/` (hosted URL-mode pair), `evidence.json` (per-transaction live ledger, canonical vs fresh_deploy), `tests/helpers.py` + `tests/live_helpers.py` + `tests/conftest.py` (shared), `deployment.json`, `scripts/verify_deployment.py`, `gltest.config.yaml`, `requirements.txt`, `LICENSE`, `README.md`, `SUBMISSION.md`
 - Test deployment (throwaway account, 2026-12-29, live consensus proof): `0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C` — recorded in `deployment.json` with source revision `2033b4ff78cc`
 - Deployed contract address (Studio, owner's wallet): <address after deploy — then update deployment.json>
+- Canonical-address evidence (2026-12-29): 17 evaluations on `0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C` (ACCEPT 9, REVISE 2, REJECT 6) plus finalized refusal transactions (stranger appeal, fingerprint mismatch, same-language, oversize, private host); smoke ACCEPT #5 / REJECT #6, canonical-suite ACCEPT #7, REJECT #8, URL-mode ACCEPT #11, appeal linked `original_id` 8 (#14), omission REVISE 70 (#15), corrected ACCEPT #16, tone REVISE 70 (#17) — every tx hash in `evidence.json` (`target: "canonical"`)
+- Fresh-deploy evidence (2026-12-29, isolation suites, not the canonical address): integration 7/7 scenarios in 18m28s on `0xF22b0b33ce2c70Ddb7B0C075b0b88ED6077C229E` (10 tx), e2e 7/7 scenarios in 17m38s on `0x486Bf82c985Eb31B94aC03AF33A73E101319D9A9` (14 tx, 10 on-chain refusals) — hashes in `evidence.json` (`target: "fresh_deploy"`)
 - Example evaluation tx: https://explorer-studio.genlayer.com/tx/0xfab92dccc063750fb204f056fb50cbac448c9914b3f75690e89c11cb2982cdbf (evaluation #3, ACCEPT 100, read back by ID)
 
 **Extra notes**
@@ -91,10 +98,12 @@ that the source is the genuine original document.
 - [ ] Bolt approves using the second weekly builder slot for LinguaVerdict
 - [x] Public repo `weels007/genlayer-linguaverdict` created and pushed (contract-only: contracts/LinguaVerdict.py, README, SUBMISSION.md, tests/direct, tests/integration, deployment.json, LICENSE)
 - [ ] Contract deployed in GenLayer Studio with Bolt's wallet signature; deployment.json + README address/revision updated to that deployment (test deployment replaced)
-- [ ] One real `submit_evaluation` cycle run; verdict JSON matches `get_evaluation`
-- [ ] Ideally all three README sample pairs run (ACCEPT / REJECT / REVISE)
-- [x] Four suites restructured and proven 2026-12-29: direct 25 + adversarial 85 = 110 offline passed (each standalone), genvm-lint clean
-- [x] Integration suite run on studionet 2026-12-29: passed, all txs FINALIZED (fresh deployment 0x257e4a14d88d9694790d8f34F93C1dBCdF728193, faithful ACCEPT 100 read back by evaluation_id, all views asserted); earlier throwaway deployment 0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C ACCEPT 100 + REJECT 49; GLSim mocked run also passed
-- [x] E2E suite run on studionet 2026-12-29: passed, all txs FINALIZED (fresh deployment 0x852315d6f4f5aE87e46AadF9efD823d8D0D13f10; flawed REJECT 49 critical → appeal evaluation 2 original_id 1 REJECT 49, original preserved → corrected ACCEPT 100; all read back by ID)
+- [x] Real `submit_evaluation` cycles run on the canonical address; verdicts read back by `evaluation_id` (17 evaluations: ACCEPT 9, REVISE 2, REJECT 6)
+- [x] All three verdict bands proven live on canonical and fresh deployments (ACCEPT 100, REVISE 70/60, REJECT 49 critical)
+- [x] Five suites + smoke proven 2026-12-29: direct 25 + adversarial 85 = 110 offline passed, genvm-lint clean
+- [x] Integration (fresh deploy 0xF22b0b33ce2c70Ddb7B0C075b0b88ED6077C229E): 7 numbered scenarios passed in 18m28s, 10 tx FINALIZED, two wallets, URL mode + REVISE + tone + concurrent
+- [x] E2E (fresh deploy 0x486Bf82c985Eb31B94aC03AF33A73E101319D9A9): 7 numbered scenarios passed in 17m38s, 14 tx FINALIZED, 10 on-chain refusals with state unchanged
+- [x] Canonical suite + smoke on pinned 0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C: 14 numbered scenarios, all bands + URL mode + linked appeal + refusals on the submitted address; evidence.json distinguishes canonical vs fresh_deploy
+- [ ] Add live.yml + smoke.yml workflows via Bolt's Chrome (connector cannot push workflow files; files ready locally, secret-gated, manual dispatch)
 - [x] Evidence placeholders above replaced with real repo/address/tx links
 - [ ] Final Portal form shown to Bolt for submit approval

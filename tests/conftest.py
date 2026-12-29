@@ -17,7 +17,7 @@ import pathlib
 
 import pytest
 
-SUITES = ("direct", "adversarial", "integration", "e2e")
+SUITES = ("direct", "adversarial", "integration", "e2e", "live_canonical")
 
 
 def pytest_collection_modifyitems(items):

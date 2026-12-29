@@ -1,5 +1,7 @@
 # LinguaVerdict
 
+<a href="https://github.com/weels007/genlayer-linguaverdict/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/weels007/genlayer-linguaverdict/actions/workflows/ci.yml/badge.svg"></a>
+
 **A translation paid for only when a committee of validators agrees it says what the source said.**
 
 An Intelligent Contract on GenLayer that judges **translation fidelity**
@@ -236,32 +238,50 @@ reference; moving money on that record is outside this contract.
 
 ## Testing
 
-Four explicit suites, plus lint. The two offline suites share
-`tests/helpers.py` (sample texts, mock-judgment builders, deploy/submit
-wrappers) and each runs standalone; the two live suites share
-`tests/live_helpers.py` (fee-aware writes waited to FINALIZED,
-read-back by `evaluation_id`). `tests/conftest.py` auto-marks every
-test with its suite name (`-m direct|adversarial|integration|e2e`).
+Five explicit suites plus a wallet smoke script, and lint. The two
+offline suites share `tests/helpers.py` (sample texts, mock-judgment
+builders, deploy/submit wrappers) and each runs standalone; the three
+live suites and the smoke script share `tests/live_helpers.py`
+(fee-aware writes waited to FINALIZED, read-back by `evaluation_id`,
+evidence recording). `tests/conftest.py` auto-marks every test with
+its suite name (`-m direct|adversarial|integration|e2e|live_canonical`).
 
-| Suite | Tests | What it covers | Run |
+**Canonical vs fresh-deploy evidence — read this first.** The
+integration and e2e suites each deploy a *fresh copy* of the contract
+for isolation; their transactions are on those throwaway addresses,
+not on the address above. The `live_canonical` suite and
+`scripts/smoke.py` drive the *pinned canonical deployment*
+(`0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C`, the address in
+`deployment.json` and the explorer link above) itself, so its
+explorer history shows the full behaviour. `evidence.json` records
+every live transaction with its contract address and a `target`
+field — `"canonical"` or `"fresh_deploy"` — so the two are never
+conflated.
+
+| Suite | Result (2026-12-29, StudioNet) | What it covers | Run |
 |---|---|---|---|
-| **Direct** (`tests/direct/`) | 25 passed | core behaviour: verdict bands, derived score, omission/addition/terminology/tone, unicode, input validation, URL-mode evidence binding, concurrent indexing/attribution, appeal lifecycle, validator agreement | `GENVM_VERSION=v0.6.0-rc14 pytest tests/direct/ -v` |
-| **Adversarial** (`tests/adversarial/`) | 85 passed | hostile inputs: flipped negation/numbers/dates/names/amounts and softened obligations, prompt injection in source/translation/context/fetched page/appeal reason, malformed & contradictory LLM output, validator replay disagreeing per consensus-bound field, URL hardening, truncated-evidence rejection, same-language bypass, unauthorized / evidence-swapping appeals | `GENVM_VERSION=v0.6.0-rc14 pytest tests/adversarial/ -v` |
-| **Integration** (`tests/integration/`, live) | 1 passed | method-level live StudioNet: fresh deploy, faithful pair → ACCEPT, every view, read-back by `evaluation_id`, ACCEPTED → FINALIZED asserted per tx | `gltest tests/integration/ -v -s --network studionet` |
-| **E2E** (`tests/e2e/`, live) | 1 passed | full user journey live: flawed translation → REJECT finalized → submitter appeal → linked re-evaluation (`original_id`) → corrected translation → ACCEPT, all records read back by ID, tx lifecycle verified each step | `gltest tests/e2e/ -v -s --network studionet` |
+| **Direct** (`tests/direct/`, offline) | 25 passed | core behaviour: verdict bands, derived score, omission/addition/terminology/tone, unicode, input validation, URL-mode evidence binding, concurrent indexing/attribution, appeal lifecycle, validator agreement | `GENVM_VERSION=v0.6.0-rc14 pytest tests/direct/ -v` |
+| **Adversarial** (`tests/adversarial/`, offline) | 85 passed | hostile inputs: flipped negation/numbers/dates/names/amounts and softened obligations, prompt injection in source/translation/context/fetched page/appeal reason, malformed & contradictory LLM output, validator replay disagreeing per consensus-bound field, URL hardening, truncated-evidence rejection, same-language bypass, unauthorized / evidence-swapping appeals | `GENVM_VERSION=v0.6.0-rc14 pytest tests/adversarial/ -v` |
+| **Integration** (`tests/integration/`, live, fresh deploy) | 7 numbered scenarios passed in 18m28s, 10 tx | judgment paths on a fresh deployment, two wallets: faithful ACCEPT 100, flipped REJECT 49 critical, omission REVISE 70, URL mode both pages fetched contract-side ACCEPT 100, tone failure REVISE 60, multi-evaluation index per submitter, concurrent evaluations from two wallets with no cross-selection; every verdict read back by ID, ACCEPTED → FINALIZED asserted per tx | `gltest tests/integration/ -v -s --network studionet` |
+| **E2E** (`tests/e2e/`, live, fresh deploy) | 7 numbered scenarios passed in 17m38s, 14 tx | guard paths on a fresh deployment, refusals proven on-chain (finalized rollback + state unchanged): appeal by non-submitter, appeal fingerprint mismatch, appeal linked by `original_id` + corrected ACCEPT, invalid inputs (empty, same language, oversize, bad domain), unknown ID (view error object + appeal refused), URL-mode private/IP-literal/over-cap-page refused, views/counts agree | `gltest tests/e2e/ -v -s --network studionet` |
+| **Canonical** (`tests/live_canonical/`, live, pinned address) | 14 numbered scenarios on `0x907E…162C` | the same behaviour on the canonical deployment itself: ACCEPT 100, REJECT 49 critical, omission REVISE 70, URL mode ACCEPT 100, tone case, stranger-wallet evaluation, stranger-appeal and fingerprint-mismatch refusals, appeal linked by `original_id`, corrected ACCEPT, same-language/oversize/private-host refusals, views/counts agree with all three bands present | `gltest tests/live_canonical/ -v -s --network studionet` |
+| **Wallet smoke** (`scripts/smoke.py`, live, pinned address) | ACCEPT 100 + REJECT 49 finalized | drives the canonical address with the test wallet: one faithful and one meaning-flipped evaluation, hashes printed, read back by ID | `python scripts/smoke.py` |
 | **Lint** | clean | GenVM lint + SDK validation | `genvm-lint check contracts/LinguaVerdict.py` |
 
 Default `pytest` runs the two offline suites (110 tests). The live
 suites spend test GEN and wait for finalization, so they are run
-explicitly via gltest, not in CI; CI runs lint + direct + adversarial.
-To run a live suite from a dedicated funded test wallet instead of the
-gltest default account, point `LINGUAVERDICT_TEST_KEY_FILE` at a key
-file **outside** the repo (JSON with a `privateKey` field, or raw hex);
-the key is read in-process only and never printed or committed:
+explicitly via gltest; CI runs lint + direct + adversarial. Live
+suites need two funded StudioNet test wallets (submitter + stranger),
+supplied as key files **outside** the repo or as CI secrets; keys are
+read in-process only and never printed or committed:
 
 ```bash
 LINGUAVERDICT_TEST_KEY_FILE=/path/outside/repo/key.json \
-    gltest tests/e2e/ -v -s --network studionet
+LINGUAVERDICT_STRANGER_KEY_FILE=/path/outside/repo/stranger.json \
+    gltest tests/integration/ tests/e2e/ tests/live_canonical/ \
+        -v -s --network studionet
+LINGUAVERDICT_TEST_KEY_FILE=/path/outside/repo/key.json \
+    python scripts/smoke.py
 ```
 
 - **Lint:** `genvm-lint check contracts/LinguaVerdict.py`
@@ -298,43 +318,58 @@ LINGUAVERDICT_TEST_KEY_FILE=/path/outside/repo/key.json \
   revert, evidence-mismatch revert, URL-mode refetch appeal); and
   failed-then-retried evaluation leaving no stuck record. Direct mode
   runs the leader side with mocked LLM/web and replays the validator
-  explicitly; it does not exercise live validator consensus — the two
+  explicitly; it does not exercise live validator consensus — the
   live suites do.
-- **Integration (live, 2026-12-29): passed on StudioNet** with real
-  GenVM consensus from the dedicated test wallet
-  `0x4192Df1FfeB46dBA048c545194ECCd0AaDA43d3b` (test GEN only).
-  Fresh deployment `0x257e4a14d88d9694790d8f34F93C1dBCdF728193`
-  (deploy tx
-  `0x3eb45224939b1450401460fffb6f97ed6309fc7c11dc4493cdbbd7b1d625ce34`,
-  FINALIZED); faithful pair tx
-  `0xbf34deeb744e1fef6f6789dc5c5c147fd1e9461001c2facb141b1dda735787e3`
-  (FINALIZED) read back by `evaluation_id` 1 as ACCEPT, score 100, all
-  criteria PASS, fingerprints matching the submitted texts; all views
-  (`get_evaluation`, `get_all_evaluations`, `get_evaluation_count`,
-  `get_verdict_counts`, `list_evaluation_ids`,
-  `list_evaluation_ids_for`) asserted, including the explicit
-  not-found error object.
-- **E2E (live, 2026-12-29): passed on StudioNet**, same test wallet.
-  Fresh deployment `0x852315d6f4f5aE87e46AadF9efD823d8D0D13f10`
-  (deploy tx
-  `0xfdb1f1ed44e91f6e3e29a04da03d21eb4ab1af98f327bac19e95b0e679f26af9`,
-  FINALIZED). Journey, each tx FINALIZED and each record read back by
-  ID: flawed translation tx
-  `0xc3cb52d35611c377ff9d3f2226c6f349e24cee9ad968bfe17a393955e0ba0f3b`
-  → evaluation 1 REJECT, score 49, critical=true, fidelity FAIL,
-  categories [negation, numbers_dates]; submitter appeal tx
-  `0x3453f8d61cb48c5a98d1d038fc06fc2774588e38bb89e3d54fe0ea6ca27ed805`
-  → evaluation 2, `original_id` 1, REJECT 49 on the identical evidence,
-  original preserved unchanged; corrected translation tx
-  `0x1c40a77f19626cbf32b110c38c810f2a6b0f1a112e093c9ecb87b63e723b6801`
-  → evaluation 3 ACCEPT, score 100. Note the appeal binds the
-  *identical* evidence by design (fingerprint mismatch reverts), so a
-  corrected translation enters as a fresh evaluation — exactly the
-  journey above.
-- Earlier live evidence (2026-12-29, throwaway account): test
-  deployment `0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C` (recorded in
-  `deployment.json`) with faithful ACCEPT 100 and flipped REJECT 49
-  read back by `evaluation_id`; the GLSim mocked run also passed.
+- **Integration (live, fresh deploy, 2026-12-29): 7 numbered
+  scenarios passed in 18m28s** on StudioNet with real GenVM consensus
+  from the dedicated test wallet
+  `0x4192Df1FfeB46dBA048c545194ECCd0AaDA43d3b` and stranger wallet
+  `0x32b92A2a1b54b690C006a3D2bE67A9adC3512d97` (test GEN only). Fresh
+  deployment `0xF22b0b33ce2c70Ddb7B0C075b0b88ED6077C229E`; 10
+  transactions (deploy + 9 evaluations), every one FINALIZED and read
+  back by `evaluation_id`: faithful ACCEPT 100 (#1), flipped REJECT
+  49 critical (#2), omission REVISE 70 (#3), URL mode ACCEPT 100
+  (#4, both pages fetched contract-side from `examples/url-mode/`),
+  tone failure REVISE 60 (#5), Spanish + medical ACCEPT 100 (#6, #7),
+  concurrent owner/stranger ACCEPT 100 (#8, #9) with exact
+  per-submitter attribution. Tx hashes in `evidence.json`
+  (`target: "fresh_deploy"`).
+- **E2E (live, fresh deploy, 2026-12-29): 7 numbered scenarios
+  passed in 17m38s.** Fresh deployment
+  `0x486Bf82c985Eb31B94aC03AF33A73E101319D9A9`; 14 transactions:
+  flawed REJECT 49 (#1), appeal by stranger refused on-chain
+  (`[EXPECTED] only the original submitter may appeal`), appeal with
+  swapped evidence refused (`[EXPECTED] evidence mismatch`), appeal
+  on identical evidence stored linked `original_id` 1 REJECT 49 (#2,
+  original preserved), corrected ACCEPT 100 (#3), then refusals with
+  state unchanged for empty source, same language, oversize, bad
+  domain, unknown-id appeal, URL private host, URL IP literal, and
+  an over-cap page (`[EXTERNAL] … truncated evidence is not
+  judged`); views/counts agree. Tx hashes in `evidence.json`
+  (`target: "fresh_deploy"`).
+- **Canonical (live, pinned address, 2026-12-29):** the
+  `live_canonical` suite plus wallet smoke drove
+  `0x907EEEA1FE8a0fECDbdED5c178d2F52a539A162C` itself. Smoke:
+  faithful ACCEPT 100 (#5) and flipped REJECT 49 critical (#6).
+  Canonical scenarios stored faithful ACCEPT 100 (#7), flipped REJECT
+  49 critical (#8), omission REJECT 40 (#9, #10 — validators rated
+  fidelity FAIL on those attempts) then omission REVISE 70 (#15) on
+  rerun, URL mode ACCEPT 100 (#11), tone REVISE 70 (#17; earlier attempts
+  undetermined / ACCEPT 100 #12), stranger-wallet ACCEPT 100 (#13), appeal linked
+  `original_id` 8 REJECT 49 (#14), corrected ACCEPT 100 (#16), with
+  stranger-appeal, fingerprint-mismatch, same-language, oversize,
+  and private-host refusals finalized on-chain and state unchanged.
+  Canonical totals after the run: 17 evaluations — ACCEPT 9, REVISE
+  2, REJECT 6 — plus the refusal transactions; every hash in
+  `evidence.json` (`target: "canonical"`). Middle-band judgments are
+  the slow ones under exact agreement: REVISE/tone attempts
+  sometimes finalize undetermined or land in a neighbouring band
+  when validators split on a criterion boundary, and the suites
+  record every attempt rather than hiding it; an undetermined
+  evaluation stores no record and can simply be resubmitted.
+- Earlier live evidence (2026-12-29, throwaway account): the
+  canonical deployment's first evaluations (faithful ACCEPT 100,
+  flipped REJECT 49) and a GLSim mocked run also passed.
 
 ## Quick start
 
@@ -392,9 +427,13 @@ tests/helpers.py                shared direct/adversarial helpers
 tests/live_helpers.py           shared live-suite helpers (gltest)
 tests/direct/                   core behaviour, direct mode (25 tests)
 tests/adversarial/              hostile inputs, direct mode (85 tests)
-tests/integration/              method-level live StudioNet (gltest)
-tests/e2e/                      full user journey, live (gltest)
+tests/integration/              numbered judgment scenarios, live fresh deploy
+tests/e2e/                      numbered guard scenarios, live fresh deploy
+tests/live_canonical/           numbered scenarios on the pinned deployment
+scripts/smoke.py                wallet smoke on the pinned deployment
 scripts/verify_deployment.py    the address on file is this contract
+examples/url-mode/              hosted source/translation pair for URL mode
+evidence.json                   per-transaction live evidence ledger
 deployment.json                 recorded deployment (test; see status)
 gltest.config.yaml              gltest networks and contract path
 requirements.txt                pinned test/lint tooling

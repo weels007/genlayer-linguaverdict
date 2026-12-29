@@ -7,4 +7,5 @@ markers = [
     "adversarial: hostile inputs, direct mode (offline)",
     "integration: method-level live-network tests (gltest)",
     "e2e: full user journey, live network (gltest)",
+    "live_canonical: numbered scenarios against the pinned deployment (gltest)",
 ]
